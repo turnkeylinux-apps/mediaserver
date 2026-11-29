@@ -52,6 +52,8 @@ class StartupAuthentication(unittest.TestCase):
                 credential = Path(tmp) / "bootstrap"
                 credential.write_text("fixture-bootstrap\n")
                 helper.BOOTSTRAP_PASSWORD_FILE = str(credential)
+                for name in ("RETAINED_PASSWORD_FILE", "NEXT_PASSWORD_FILE", "HANDOFF_FILE", "HANDOFF_READY_FILE", "COMPLETE_FILE"):
+                    setattr(helper, name, str(Path(tmp) / name.lower()))
                 with patch("sys.argv", ["jellyfin-server.py", "--pass-stdin"]), patch("sys.stdin", io.StringIO("fixture-new-password")), patch.object(helper.time, "sleep") as sleep:
                     started = time.monotonic()
                     if error:
@@ -84,7 +86,7 @@ class StartupAuthentication(unittest.TestCase):
         self.assertEqual(len(waits), 2)
 
     def test_invalid_credentials_fail_immediately(self):
-        calls, waits, _ = self.exercise([401], error="HTTP 401")
+        calls, waits, _ = self.exercise([401], error="rejected the stored setup credential")
         self.assertEqual(len(calls), 1)
         self.assertEqual(waits, [])
 

@@ -11,7 +11,13 @@ import urllib.request
 
 
 BASE_URL = "http://127.0.0.1:8096"
-BOOTSTRAP_PASSWORD_FILE = "/etc/jellyfin/turnkey-bootstrap-password"
+STATE_DIR = "/var/lib/inithooks/jellyfin"
+BOOTSTRAP_PASSWORD_FILE = STATE_DIR + "/image-password"
+RETAINED_PASSWORD_FILE = STATE_DIR + "/current-password"
+NEXT_PASSWORD_FILE = STATE_DIR + "/next-password"
+HANDOFF_FILE = STATE_DIR + "/password-handoff"
+HANDOFF_READY_FILE = STATE_DIR + "/handoff-ready"
+COMPLETE_FILE = STATE_DIR + "/setup-complete"
 AUTHORIZATION = (
     'MediaBrowser Client="TurnKey Linux", Device="First boot", '
     'DeviceId="turnkey-firstboot", Version="19"'
@@ -60,6 +66,7 @@ def main():
     password_source = parser.add_mutually_exclusive_group()
     password_source.add_argument("-p", "--pass", dest="password")
     password_source.add_argument("--pass-stdin", action="store_true")
+    parser.add_argument("--keep-bootstrap", action="store_true")
     args = parser.parse_args()
     if args.pass_stdin:
         password = sys.stdin.read()
@@ -70,29 +77,51 @@ def main():
     if not password:
         raise RuntimeError("the Jellyfin administrator password cannot be empty")
 
-    try:
-        with open(BOOTSTRAP_PASSWORD_FILE, encoding="utf-8") as password_file:
-            bootstrap_password = password_file.read().rstrip("\n")
-    except FileNotFoundError as error:
-        raise RuntimeError("the Jellyfin bootstrap credential is missing") from error
+    candidates = []
+    for path in (RETAINED_PASSWORD_FILE, BOOTSTRAP_PASSWORD_FILE, NEXT_PASSWORD_FILE):
+        try:
+            with open(path, encoding="utf-8") as password_file:
+                candidates.append((path, password_file.read().rstrip("\n")))
+        except FileNotFoundError:
+            continue
+    if not candidates:
+        raise RuntimeError("the Jellyfin bootstrap credential is missing; use Jellyfin password recovery")
 
     try:
-        # The health endpoint can succeed while startup still returns HTTP 503.
-        for attempt in range(6):
-            try:
-                authentication = api_request(
-                    "/Users/AuthenticateByName",
-                    {"Username": "jellyfin", "Pw": bootstrap_password},
-                )
+        # Try the staged credential after an interrupted password change.
+        authentication = None
+        for path, bootstrap_password in candidates:
+            for attempt in range(6):
+                try:
+                    authentication = api_request(
+                        "/Users/AuthenticateByName",
+                        {"Username": "jellyfin", "Pw": bootstrap_password},
+                    )
+                    break
+                except urllib.error.HTTPError as error:
+                    if error.code == 401:
+                        error.close()
+                        break
+                    if error.code != 503 or attempt == 5:
+                        raise
+                    error.close()
+                    time.sleep(5)
+            if authentication:
                 break
-            except urllib.error.HTTPError as error:
-                if error.code != 503 or attempt == 5:
-                    raise
-                error.close()
-                time.sleep(5)
         token = authentication.get("AccessToken") if authentication else None
         if not isinstance(token, str) or not token:
-            raise RuntimeError("Jellyfin did not return an access token")
+            raise RuntimeError("Jellyfin rejected the stored setup credential")
+
+        # If a previous change succeeded before interruption, preserve that
+        # working credential before staging a different replacement.
+        if path == NEXT_PASSWORD_FILE:
+            os.replace(NEXT_PASSWORD_FILE, RETAINED_PASSWORD_FILE)
+        fd = os.open(NEXT_PASSWORD_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as staged:
+            os.fchmod(staged.fileno(), 0o600)
+            staged.write(password)
+            staged.flush()
+            os.fsync(staged.fileno())
 
         api_request(
             "/Users/Password",
@@ -112,7 +141,22 @@ def main():
     except urllib.error.URLError as error:
         raise RuntimeError(f"cannot reach Jellyfin: {error.reason}") from error
 
-    os.unlink(BOOTSTRAP_PASSWORD_FILE)
+    if args.keep_bootstrap:
+        os.replace(NEXT_PASSWORD_FILE, RETAINED_PASSWORD_FILE)
+        try:
+            os.unlink(BOOTSTRAP_PASSWORD_FILE)
+        except FileNotFoundError:
+            pass
+        fd = os.open(HANDOFF_READY_FILE, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+    else:
+        fd = os.open(COMPLETE_FILE, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+        for path in (BOOTSTRAP_PASSWORD_FILE, RETAINED_PASSWORD_FILE, NEXT_PASSWORD_FILE, HANDOFF_FILE, HANDOFF_READY_FILE):
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
 
 
 if __name__ == "__main__":

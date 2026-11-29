@@ -124,10 +124,18 @@ done
 ! kill -0 "$pid" 2>/dev/null
 
 chown -R jellyfin:adm /var/lib/jellyfin /etc/jellyfin
+# Keep the image's bootstrap credential private until firstboot rotates it.
+# The proxy must also stay disabled because it can reach loopback.
+grep -q '<LocalNetworkAddresses />' /etc/jellyfin/network.xml
+sed -i 's|<LocalNetworkAddresses />|<LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses>|' /etc/jellyfin/network.xml
+install -d -o root -g root -m 0700 /var/lib/inithooks/jellyfin
+install -o root -g root -m 0600 /etc/jellyfin/turnkey-bootstrap-password /var/lib/inithooks/jellyfin/image-password
+rm -f /etc/jellyfin/turnkey-bootstrap-password
+install -o root -g root -m 0600 /dev/null /var/lib/inithooks/jellyfin/bootstrap-network
 rmdir /sys/class/net/eth0 /sys/class/net/lo /sys/class/net /sys/class /sys \
     2>/dev/null || true
 
 echo 'Listen 12322' >> /etc/apache2/ports.conf
-a2ensite jellyfin-proxy.conf
+a2dissite jellyfin-proxy.conf
 a2enmod proxy_http
 a2enmod proxy_wstunnel

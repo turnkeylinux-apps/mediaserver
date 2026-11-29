@@ -3,6 +3,34 @@
 
 . /etc/default/inithooks
 
+[ -e "$INITHOOKS_CONF" ] && . "$INITHOOKS_CONF"
+
+# The headless preseed marks only credentials it generated itself.
+generated_hash_file="${INITHOOKS_CONF}.headless-generated.sha256"
+state=/var/lib/inithooks/jellyfin
+install -d -o root -g root -m 0700 "$state"
+handoff="$state/password-handoff"
+keep_bootstrap=false
+skip_password=false
+if [[ -z "${_TURNKEY_INIT:-}" && -z "${APP_PASS:-}" && -f "$handoff" && -f "$state/handoff-ready" ]]; then
+    skip_password=true
+fi
+if [[ -z "${_TURNKEY_INIT:-}" && -f "$generated_hash_file" && -f "$INITHOOKS_CONF" ]] &&
+   [[ -f "$state/image-password" || -f "$state/current-password" || -f "$state/next-password" ]]; then
+    read -r generated_hash _ < "$generated_hash_file" || true
+    profile=/root/.profile.d/turnkey-init-fence
+    [[ "${SUDOADMIN,,}" == true ]] && profile=/home/admin/.profile.d/turnkey-init-fence
+    if [[ "$generated_hash" =~ ^[0-9a-f]{64}$ && "$(sha256sum < "$INITHOOKS_CONF")" == "$generated_hash  -" ]]; then
+        if [[ -x "$profile" ]] && systemctl is-active --quiet turnkey-init-fence && systemctl is-enabled --quiet turnkey-init-fence; then
+            install -o root -g root -m 0600 /dev/null "$handoff"
+            keep_bootstrap=true
+        else
+            echo 'Cannot prepare Jellyfin setup: first-login initialization fence is unavailable.' >&2
+            exit 1
+        fi
+    fi
+fi
+
 JELLYFIN_BASE=http://127.0.0.1:8096
 
 chown -R jellyfin:users /var/lib/jellyfin
@@ -18,9 +46,22 @@ for attempt in $(seq 1 60); do
 done
 [ "$ready" = true ]
 
-[ -e "$INITHOOKS_CONF" ] && . "$INITHOOKS_CONF"
-printf '%s' "$APP_PASS" | \
-    "$INITHOOKS_PATH/bin/jellyfin-server.py" --pass-stdin
+if [[ "$skip_password" == true ]]; then
+    echo 'Jellyfin password will be requested at first login.'
+elif [[ -f "$state/setup-complete" ]]; then
+    rm -f "$state/image-password" "$state/current-password" "$state/next-password" "$handoff" "$state/handoff-ready"
+    echo 'Jellyfin administrator setup is already complete.'
+elif [[ "$keep_bootstrap" == true ]]; then
+    printf '%s' "$APP_PASS" | "$INITHOOKS_PATH/bin/jellyfin-server.py" --pass-stdin --keep-bootstrap
+elif [[ -n "${APP_PASS:-}" ]]; then
+    printf '%s' "$APP_PASS" | "$INITHOOKS_PATH/bin/jellyfin-server.py" --pass-stdin
+else
+    if [[ ! -t 0 ]]; then
+        echo 'Jellyfin setup needs an administrator password or an interactive first login.' >&2
+        exit 1
+    fi
+    "$INITHOOKS_PATH/bin/jellyfin-server.py"
+fi
 
 systemctl stop jellyfin
 JELLYFIN_CONFIG=/etc/jellyfin/system.xml
@@ -28,4 +69,13 @@ sed -i '/<IsBehindProxy*/d' "$JELLYFIN_CONFIG"
 sed -i "/<\/ServerConfiguration/i \ <IsBehindProxy>true</IsBehindProxy>" \
     "$JELLYFIN_CONFIG"
 
+if [[ -f "$state/bootstrap-network" ]]; then
+    # Only replace our exact initial binding; preserve operator edits.
+    sed -i 's|<LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses>|<LocalNetworkAddresses />|' /etc/jellyfin/network.xml
+fi
 systemctl start jellyfin
+if [[ -f "$state/bootstrap-network" ]]; then
+    a2ensite jellyfin-proxy.conf
+    systemctl reload apache2
+    rm -f "$state/bootstrap-network"
+fi
