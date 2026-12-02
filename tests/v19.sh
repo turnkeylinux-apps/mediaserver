@@ -57,7 +57,7 @@ api_version=$(jq -er '.Version' <<<"$public_info")
 
 authentication=$(curl -fsS -X POST \
     http://127.0.0.1:8096/Users/AuthenticateByName \
-    -H "X-Emby-Authorization: $AUTHORIZATION" \
+    -H "Authorization: $AUTHORIZATION" \
     -H 'Content-Type: application/json' \
     --data "$(jq -n --arg username jellyfin --arg password "$app_password" \
         '{Username:$username,Pw:$password}')")
@@ -65,8 +65,7 @@ token=$(jq -er '.AccessToken' <<<"$authentication")
 user_id=$(jq -er '.User.Id' <<<"$authentication")
 
 virtual_folders=$(curl -fsS http://127.0.0.1:8096/Library/VirtualFolders \
-    -H "X-Emby-Authorization: $AUTHORIZATION" \
-    -H "X-Emby-Token: $token")
+    -H "Authorization: $AUTHORIZATION, Token=\"$token\"")
 for path in \
     /srv/storage/Music \
     /srv/storage/Movies \
@@ -82,14 +81,12 @@ done
     -metadata title='Wave 2 Acceptance Tone' -y "$FIXTURE"
 chown jellyfin:users "$FIXTURE"
 curl -fsS -X POST http://127.0.0.1:8096/Library/Refresh \
-    -H "X-Emby-Authorization: $AUTHORIZATION" \
-    -H "X-Emby-Token: $token" >/dev/null
+    -H "Authorization: $AUTHORIZATION, Token=\"$token\"" >/dev/null
 
 item_id=
 for attempt in $(seq 1 60); do
     items=$(curl -fsS -G http://127.0.0.1:8096/Items \
-        -H "X-Emby-Authorization: $AUTHORIZATION" \
-        -H "X-Emby-Token: $token" \
+        -H "Authorization: $AUTHORIZATION, Token=\"$token\"" \
         --data-urlencode 'Recursive=true' \
         --data-urlencode 'IncludeItemTypes=Audio' \
         --data-urlencode 'Fields=MediaSources,MediaStreams,Path')
@@ -106,8 +103,7 @@ jq -e --arg id "$item_id" \
 
 playback=$(curl -fsS -X POST \
     "http://127.0.0.1:8096/Items/$item_id/PlaybackInfo?userId=$user_id" \
-    -H "X-Emby-Authorization: $AUTHORIZATION" \
-    -H "X-Emby-Token: $token" \
+    -H "Authorization: $AUTHORIZATION, Token=\"$token\"" \
     -H 'Content-Type: application/json' \
     --data '{"StartTimeTicks":0,"IsPlayback":true,"AutoOpenLiveStream":false}')
 jq -e '.MediaSources[0].Id | length > 0' <<<"$playback" >/dev/null

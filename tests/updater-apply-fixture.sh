@@ -42,7 +42,7 @@ authenticate() {
     jq -n --arg username jellyfin --arg password "$password" \
         '{Username:$username,Pw:$password}' |
         curl -fsS -X POST "$JELLYFIN_BASE/Users/AuthenticateByName" \
-            -H "X-Emby-Authorization: $AUTHORIZATION" \
+            -H "Authorization: $AUTHORIZATION" \
             -H 'Content-Type: application/json' --data-binary @-
 }
 
@@ -58,8 +58,7 @@ verify_media_state() {
     local token=$1
     local virtual_folders path items item_id
     virtual_folders=$(curl -fsS "$JELLYFIN_BASE/Library/VirtualFolders" \
-        -H "X-Emby-Authorization: $AUTHORIZATION" \
-        -H "X-Emby-Token: $token")
+        -H "Authorization: $AUTHORIZATION, Token=\"$token\"")
     for path in \
         /srv/storage/Music \
         /srv/storage/Movies \
@@ -71,8 +70,7 @@ verify_media_state() {
     done
 
     items=$(curl -fsS -G "$JELLYFIN_BASE/Items" \
-        -H "X-Emby-Authorization: $AUTHORIZATION" \
-        -H "X-Emby-Token: $token" \
+        -H "Authorization: $AUTHORIZATION, Token=\"$token\"" \
         --data-urlencode 'Recursive=true' \
         --data-urlencode 'IncludeItemTypes=Audio' \
         --data-urlencode 'Fields=MediaSources,MediaStreams,Path')

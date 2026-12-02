@@ -13,6 +13,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
 HELPER = Path(__file__).resolve().parents[1] / "overlay/usr/lib/inithooks/bin/jellyfin-server.py"
+CLIENT = ('MediaBrowser Client="TurnKey Linux", Device="First boot", '
+          'DeviceId="turnkey-firstboot", Version="19"')
 
 
 class StartupAuthentication(unittest.TestCase):
@@ -27,11 +29,15 @@ class StartupAuthentication(unittest.TestCase):
             def do_POST(self):
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 calls.append((self.path, payload))
+                authorization = self.headers.get("Authorization")
                 if self.path == "/Users/AuthenticateByName":
-                    status = statuses.pop(0) if statuses else 200
-                    body = json.dumps({"AccessToken": "fixture-token"}).encode() if status == 200 else b"Server still starting"
+                    if authorization == CLIENT:
+                        status = statuses.pop(0) if statuses else 200
+                        body = json.dumps({"AccessToken": "fixture-token"}).encode() if status == 200 else b"Server still starting"
+                    else:
+                        status, body = 400, b"Client identity required"
                 elif self.path == "/Users/Password":
-                    status = password_status if self.headers.get("X-Emby-Token") == "fixture-token" else 403
+                    status = password_status if authorization == CLIENT + ', Token="fixture-token"' else 403
                     body = b"" if status == 204 else b"Password update failed"
                 else:
                     status, body = 404, b"Unexpected endpoint"

@@ -26,14 +26,15 @@ AUTHORIZATION = (
 
 def api_request(path, payload=None, token=None):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
+    authorization = AUTHORIZATION
+    if token:
+        authorization += f', Token="{token}"'
     headers = {
         "Accept": "application/json",
-        "X-Emby-Authorization": AUTHORIZATION,
+        "Authorization": authorization,
     }
     if payload is not None:
         headers["Content-Type"] = "application/json"
-    if token:
-        headers["X-Emby-Token"] = token
 
     request = urllib.request.Request(
         BASE_URL + path,
